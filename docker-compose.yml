@@ -1,0 +1,165 @@
+version: '3.9'
+
+services:
+  # ============================================================================
+  # FRONTEND - React 19 SPA
+  # ============================================================================
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: command-center-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_API_URL=http://localhost:5000
+      - VITE_SERVICENOW_INSTANCE=https://your-instance.service-now.com
+      - NODE_ENV=production
+    depends_on:
+      - api
+    networks:
+      - command-center-network
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:3000" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # ============================================================================
+  # BACKEND - .NET 8 Web API
+  # ============================================================================
+  api:
+    build:
+      context: ./backend
+      dockerfile: ServiceNowCommandCenter.API/Dockerfile
+    container_name: command-center-api
+    ports:
+      - "5000:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Production
+      - ASPNETCORE_URLS=http://+:8080
+      - ConnectionStrings__DefaultConnection=Server=sql-server;Database=CommandCenter;User Id=sa;Password=${SQL_PASSWORD:-YourPassword123!};TrustServerCertificate=true
+      - ConnectionStrings__Redis=redis:6379
+      - Jwt__SecretKey=${JWT_SECRET_KEY:-your-very-long-secret-key-min-32-chars-change-in-prod}
+      - Jwt__Issuer=command-center
+      - Jwt__Audience=command-center-users
+      - ServiceNow__InstanceUrl=${SERVICENOW_INSTANCE:-https://your-instance.service-now.com}
+      - ServiceNow__ClientId=${SERVICENOW_CLIENT_ID}
+      - ServiceNow__ClientSecret=${SERVICENOW_CLIENT_SECRET}
+      - OpenAI__ApiKey=${OPENAI_API_KEY}
+      - OpenAI__Model=gpt-4
+      - Frontend__Url=http://localhost:3000
+      - Logging__LogLevel__Default=Information
+    depends_on:
+      sql-server:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - command-center-network
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8080/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  # ============================================================================
+  # DATABASE - SQL Server
+  # ============================================================================
+  sql-server:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: command-center-sqlserver
+    environment:
+      - ACCEPT_EULA=Y
+      - SA_PASSWORD=${SQL_PASSWORD:-YourPassword123!}
+      - MSSQL_PID=Express
+      - MSSQL_TCP_PORT=1433
+    ports:
+      - "1433:1433"
+    volumes:
+      - sql-data:/var/opt/mssql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./database/seedData.sql:/docker-entrypoint-initdb.d/02-seedData.sql:ro
+    networks:
+      - command-center-network
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "/opt/mssql-tools/bin/sqlcmd", "-S", "localhost", "-U", "sa", "-P", "${SQL_PASSWORD:-YourPassword123!}", "-Q", "SELECT 1" ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  # ============================================================================
+  # CACHE - Redis
+  # ============================================================================
+  redis:
+    image: redis:7.2-alpine
+    container_name: command-center-redis
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redis123}
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - command-center-network
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "redis-cli", "--raw", "incr", "ping" ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  # ============================================================================
+  # MONITORING (Optional)
+  # ============================================================================
+  adminer:
+    image: adminer:latest
+    container_name: command-center-adminer
+    ports:
+      - "8080:8080"
+    environment:
+      - ADMINER_DEFAULT_SERVER=sql-server
+    depends_on:
+      - sql-server
+    networks:
+      - command-center-network
+    restart: unless-stopped
+
+  # ============================================================================
+  # Redis UI (Optional)
+  # ============================================================================
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: command-center-redis-ui
+    environment:
+      - REDIS_HOSTS=local:redis:6379
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-redis123}
+    ports:
+      - "8081:8081"
+    depends_on:
+      - redis
+    networks:
+      - command-center-network
+    restart: unless-stopped
+
+# ============================================================================
+# VOLUMES
+# ============================================================================
+volumes:
+  sql-data:
+    driver: local
+  redis-data:
+    driver: local
+
+# ============================================================================
+# NETWORKS
+# ============================================================================
+networks:
+  command-center-network:
+    driver: bridge
